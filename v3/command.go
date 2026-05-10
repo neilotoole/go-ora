@@ -629,25 +629,36 @@ func (stmt *Stmt) getExeOption() int {
 	*/
 }
 
+// recalcFetchSize bumps the per-RPC fetch size from 25 based on column MaxLen.
+// Skipped for floating-scale NUMBER (Precision=38, Scale=0xFF) — describe MaxLen
+// disagrees with the wire size on subsequent fetches and triggers ORA-03146.
+func (stmt *defaultStmt) recalcFetchSize() {
+	if stmt._noOfRowsToFetch != 25 {
+		return
+	}
+	maxRowSize := int64(0)
+	for _, col := range stmt.columns {
+		if col.DataType == oraTypes.NUMBER && col.Precision == 38 && col.Scale == 0xFF {
+			stmt.connection.tracer.Printf("Fetch Size Calculated: %d", stmt._noOfRowsToFetch)
+			return
+		}
+		if col.isLobType() {
+			maxRowSize += 86
+		} else if col.isLongType() {
+			maxRowSize += 2
+		} else {
+			maxRowSize += col.MaxLen
+		}
+	}
+	if maxRowSize > 0 {
+		stmt._noOfRowsToFetch = int(0x20000/maxRowSize) + 1
+	}
+	stmt.connection.tracer.Printf("Fetch Size Calculated: %d", stmt._noOfRowsToFetch)
+}
+
 // fetch get more rows from network stream
 func (stmt *defaultStmt) fetch(resultSet *ResultSet) error {
-	if stmt._noOfRowsToFetch == 25 {
-		// m_maxRowSize = m_maxRowSize + m_numOfLOBColumns * Math.Max(86, 86 + (int) lobSize) + m_numOfLONGColumns * Math.Max(2, longSize) + m_numOfBFileColumns * 86;
-		maxRowSize := int64(0)
-		for _, col := range stmt.columns {
-			if col.isLobType() {
-				maxRowSize += 86
-			} else if col.isLongType() {
-				maxRowSize += 2
-			} else {
-				maxRowSize += col.MaxLen
-			}
-		}
-		if maxRowSize > 0 {
-			stmt._noOfRowsToFetch = (0x20000 / int(maxRowSize)) + 1
-		}
-		stmt.connection.tracer.Printf("Fetch Size Calculated: %d", stmt._noOfRowsToFetch)
-	}
+	stmt.recalcFetchSize()
 
 	tracer := stmt.connection.tracer
 	err := stmt._fetch(resultSet)
@@ -709,23 +720,7 @@ func (stmt *defaultStmt) _fetch(resultSet *ResultSet) error {
 }
 
 func (stmt *defaultStmt) queryLobPrefetch(exeOp int, resultSet *ResultSet) error {
-	if stmt._noOfRowsToFetch == 25 {
-		// m_maxRowSize = m_maxRowSize + m_numOfLOBColumns * Math.Max(86, 86 + (int) lobSize) + m_numOfLONGColumns * Math.Max(2, longSize) + m_numOfBFileColumns * 86;
-		maxRowSize := 0
-		for _, col := range stmt.columns {
-			if col.isLobType() {
-				maxRowSize += 86
-			} else if col.isLongType() {
-				maxRowSize += 2
-			} else {
-				maxRowSize += int(col.MaxLen)
-			}
-		}
-		if maxRowSize > 0 {
-			stmt._noOfRowsToFetch = (0x20000 / maxRowSize) + 1
-		}
-		stmt.connection.tracer.Printf("Fetch Size Calculated: %d", stmt._noOfRowsToFetch)
-	}
+	stmt.recalcFetchSize()
 	stmt.connection.session.ResetBuffer()
 	err := stmt.basicWrite(exeOp, false, true)
 	if err != nil {
