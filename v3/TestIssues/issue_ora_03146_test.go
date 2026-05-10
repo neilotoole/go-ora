@@ -137,7 +137,24 @@ func TestIssueORA03146(t *testing.T) {
 	// produces a different batch size; pre-fix this happened to mask the
 	// bug, and the fix must keep this case working.
 	t.Run("NoRegression_NumberWithVarchar", func(t *testing.T) {
-		if n := scanAllInt64(t, db, fmt.Sprintf(`SELECT s, 1 FROM %s`, tbl)); n != totalRows {
+		rows, err := db.Query(fmt.Sprintf(`SELECT s, 1 FROM %s`, tbl))
+		if err != nil {
+			t.Fatalf("query: %v", err)
+		}
+		defer rows.Close()
+		n := 0
+		for rows.Next() {
+			var s sql.NullString
+			var v sql.NullInt64
+			if err := rows.Scan(&s, &v); err != nil {
+				t.Fatalf("scan after %d rows: %v", n, err)
+			}
+			n++
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("rows.Err after %d rows: %v", n, err)
+		}
+		if n != totalRows {
 			t.Fatalf("got %d rows, want %d", n, totalRows)
 		}
 	})
